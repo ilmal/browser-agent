@@ -160,6 +160,9 @@ async def list_bots() -> dict[str, Any]:
         "bots": bots,
         "url_prefix": settings.url_prefix,
         "can_create": _can_create(),
+        # The tailnet is the boundary for the whole roster, so the connecting
+        # user is the one known person. Shown, not authenticated.
+        "operator": settings.operator_name or "Nils",
     }
 
 

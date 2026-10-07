@@ -310,6 +310,7 @@
     <button type="button" class="tab" data-tab="farms">Farms</button>
   </nav>
   <span id="bots-pills" class="row" style="gap:6px">
+    <span class="pill" id="p-operator">…</span>
     <span class="pill" id="p-count">…</span>
     <span class="pill" id="p-up">…</span>
     <button type="button" class="pill hidden" id="p-hidden"></button>
@@ -693,6 +694,7 @@ function render() {
   // but read nowhere, so a bot the operator hid stayed on the roster — the
   // toggle the field's own comment promised (2026-09-27).
   const bots = showHidden ? all : all.filter(b => !b.hidden);
+  $("p-operator").textContent = data.operator || "Nils";
   $("p-count").textContent = bots.length + (bots.length === 1 ? " bot" : " bots");
   const up = bots.filter(b => b.reachable).length;
   const p = $("p-up");

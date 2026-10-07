@@ -338,6 +338,7 @@
 <body>
 <header>
   <h1>browser-agent</h1>
+  <span class="pill" id="p-operator">…</span>
   <span class="pill" id="p-profile">profile: …</span>
   <span class="pill" id="p-session">session: …</span>
   <span class="pill" id="p-llm">llm: …</span>
@@ -796,6 +797,9 @@ document.addEventListener("keydown", (e) => {
 
 function renderPills() {
   const st = state;
+  // The tailnet is the whole boundary: anyone who reaches this page is on it,
+  // and it is one person's devices. The name is shown as the connected user.
+  $("p-operator").textContent = st.operator || "Nils";
   $("p-profile").textContent = "profile: " + st.profile;
   $("p-queue").textContent = "queue: " + st.queue_depth;
 

@@ -187,6 +187,12 @@ class Settings:
     # URL the bot advertises for its own live view, never how it is routed.
     url_prefix: str = ""
 
+    # Who is looking at this console. Access is the tailnet (the nginx vhost
+    # binds the Tailscale IP and allows only that range), so the connection is a
+    # single known person and no sign-in is asked for — this name is shown, not
+    # authenticated. Set empty to fall back to the generic operator label.
+    operator_name: str = "Nils"
+
     # The operator's recipe library. One directory, shared by every bot: the hub
     # writes it and each profile pod reads it — in the cluster, a k8s ConfigMap
     # mounted as a directory. It carries the built-in recipes' config overrides
@@ -317,6 +323,7 @@ def load_settings() -> Settings:
         bot_name=_env("BOT_NAME"),
         bot_job=_env("BOT_JOB"),
         url_prefix=_env("BROWSER_URL_PREFIX").rstrip("/"),
+        operator_name=_env("OPERATOR_NAME") or "Nils",
         profiles_root=Path(_env("PROFILES_ROOT", "/profiles")),
         data_root=Path(_env("DATA_ROOT", "/data")),
         screen_width=_env_int("SCREEN_WIDTH", 1440),

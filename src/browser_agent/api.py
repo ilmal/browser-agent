@@ -352,6 +352,9 @@ async def whoami() -> dict[str, Any]:
         "accounts": len(accounts.accounts),
         "profile_initialised": profile_exists(settings, session.account),
         "url_prefix": _REACHED_PREFIX.get(),
+        # Who is connected. The tailnet is the boundary, so this is the one
+        # known person and not an authenticated principal — shown, never trusted.
+        "operator": settings.operator_name or "Nils",
     }
 
 
