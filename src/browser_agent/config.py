@@ -251,6 +251,14 @@ class Settings:
     # the repo-relative path is right outside it.
     add_profile_script: str = ""
 
+    # Recordings — per-task frames + step log + mp4 for the review view.
+    # Frames land on RECORDINGS_ROOT (in prod the shared /mnt/2 volume, never
+    # the 1 GiB data PVC). Best-effort: off by default, skipped when the
+    # volume is nearly full, and a broken recorder never fails a task.
+    recordings_enabled: bool = False
+    recordings_root: Path = Path("/recordings")
+    recordings_fps: float = 2.0
+
     @property
     def profile_root(self) -> Path:
         """This bot's profile volume directory: /profiles/<profile>.
@@ -395,4 +403,7 @@ def load_settings() -> Settings:
         picker_client_id=_env("PICKER_CLIENT_ID", "browser-agent-picker"),
         picker_timeout_s=_env_float("PICKER_TIMEOUT_S", 20.0),
         picker_verify=_env("PICKER_VERIFY", "true").lower() in {"1", "true", "yes"},
+        recordings_enabled=_env("RECORDINGS_ENABLED", "false").lower() in {"1", "true", "yes"},
+        recordings_root=Path(_env("RECORDINGS_ROOT", "/recordings")),
+        recordings_fps=_env_float("RECORDINGS_FPS", 2.0),
     )

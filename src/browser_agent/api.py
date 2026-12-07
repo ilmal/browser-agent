@@ -11,6 +11,7 @@ import contextlib
 import json
 import logging
 import re
+import shutil
 import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from . import recipes  # noqa: F401  (importing registers every built-in recipe)
@@ -29,6 +30,7 @@ from .config import Settings, load_settings
 from .escalation import detect_challenge
 from .router import claim, learned_match, route
 from .runstore import RunStore
+from .recordings import RUN_ID_OK as _RUN_ID_OK, prune as prune_recordings
 from .scheduler import ScheduleStore
 from .tasks import (
     _URL_RE,
@@ -87,10 +89,21 @@ _IDLE_PAGE = (
 )
 
 
+async def _recordings_prune_loop() -> None:
+    """Daily prune of old recordings. Recordings are review material, not an
+    archive: the volume is bounded and the runs.db archive is the long memory."""
+    while True:
+        await asyncio.sleep(86400)
+        try:
+            removed = prune_recordings(settings.recordings_root, keep_days=30)
+            if removed:
+                log.info("recordings prune: removed %s", ", ".join(removed[:10]))
+        except Exception:
+            log.warning("recordings prune failed", exc_info=True)
+
+
 async def _schedule_loop() -> None:
     """Fire due schedules. One loop per pod, so no distributed lock is needed."""
-    import asyncio
-
     while True:
         # Per schedule, not around the whole batch. One schedule naming a
         # recipe that no longer exists — a stored recipe deleted from the
@@ -159,6 +172,7 @@ async def lifespan(app: FastAPI):
 
     runner.start()
     loop = asyncio.create_task(_schedule_loop())
+    prune_loop = asyncio.create_task(_recordings_prune_loop())
     log.info(
         "control plane up profile=%s recipes=%s",
         settings.profile,
@@ -168,6 +182,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         loop.cancel()
+        prune_loop.cancel()
         await runner.stop()
         await session.stop()
 
@@ -694,6 +709,9 @@ async def steer_task(task_id: str, req: SteerRequest) -> dict[str, Any]:
     if not text:
         raise HTTPException(status_code=400, detail="instructions is empty")
     runner.control.steer(text)
+    # `human: True` is what the recorder reads to log this as an operator
+    # action in the run's step track.
+    runner.activity.note("info", f"steer: {text}", human=True)
     threads.say(task.thread_id, "operator", "instruction", text)
     runner.activity.note("operator", f"you: {text[:200]}")
     return {"task_id": task.id, "instruction": text, "control": runner.control.to_dict()}
@@ -780,6 +798,76 @@ async def get_run(task_id: str) -> dict[str, Any]:
     if found is None:
         raise HTTPException(status_code=404, detail="no archived run with that id")
     return found.to_dict()
+
+
+# -- Recordings: the review substrate (frames + step track + mp4 per run) ----
+
+
+def _recording_dir(run_id: str) -> Path:
+    if not _RUN_ID_OK.match(run_id):
+        raise HTTPException(status_code=404, detail="no recording with that id")
+    d = settings.recordings_root / run_id
+    if not d.is_dir():
+        raise HTTPException(status_code=404, detail="no recording with that id")
+    return d
+
+
+@app.get("/api/recordings", dependencies=[Depends(require_token)])
+async def list_recordings(limit: int = 100) -> dict[str, Any]:
+    """Every recorded run, newest first, from the manifests on the volume."""
+    root = settings.recordings_root
+    out = []
+    if root.is_dir():
+        dirs = sorted((d for d in root.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)
+        for d in dirs[: max(1, min(limit, 500))]:
+            mf = d / "manifest.json"
+            if mf.exists():
+                try:
+                    out.append(json.loads(mf.read_text()))
+                except Exception:
+                    continue
+    return {"profile": settings.profile, "enabled": settings.recordings_enabled, "recordings": out}
+
+
+@app.get("/api/recordings/{run_id}", dependencies=[Depends(require_token)])
+async def get_recording(run_id: str) -> dict[str, Any]:
+    """One recording's manifest: outcome, frame/step counts, video size."""
+    return json.loads((_recording_dir(run_id) / "manifest.json").read_text())
+
+
+@app.get("/api/recordings/{run_id}/steps", dependencies=[Depends(require_token)])
+async def get_recording_steps(run_id: str) -> dict[str, Any]:
+    """The step track: what was decided, against which frame, by whom."""
+    rows = []
+    for line in (_recording_dir(run_id) / "steps.jsonl").read_text().splitlines():
+        if line.strip():
+            rows.append(json.loads(line))
+    return {"run_id": run_id, "steps": rows}
+
+
+@app.get("/api/recordings/{run_id}/video", dependencies=[Depends(require_token)])
+async def get_recording_video(run_id: str) -> FileResponse:
+    """The encoded run as mp4 (absent until encode succeeds, 404 before)."""
+    path = _recording_dir(run_id) / "run.mp4"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="video not encoded (yet)")
+    return FileResponse(path, media_type="video/mp4", filename=f"{run_id}.mp4")
+
+
+@app.get("/api/recordings/{run_id}/frames/{seq}.jpg", dependencies=[Depends(require_token)])
+async def get_recording_frame(run_id: str, seq: int) -> FileResponse:
+    """One frame, so the review view can draw the decision on what was seen."""
+    path = _recording_dir(run_id) / "frames" / f"{seq:06d}.jpg"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="no such frame")
+    return FileResponse(path, media_type="image/jpeg")
+
+
+@app.delete("/api/recordings/{run_id}", dependencies=[Depends(require_token)])
+async def delete_recording(run_id: str) -> dict[str, Any]:
+    """Remove one recording from the volume (the operator's delete, not pruning)."""
+    shutil.rmtree(_recording_dir(run_id))
+    return {"deleted": run_id}
 
 
 @app.get("/api/threads/{thread_id}", dependencies=[Depends(require_token)])

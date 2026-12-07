@@ -100,12 +100,12 @@ async def require_token(request: Request) -> None:
 # -- talking to the bots ---------------------------------------------------
 
 
-async def _probe(client: httpx.AsyncClient, bot: registry.Bot) -> dict[str, Any]:
-    """Ask one bot pod who it is. Never raises: a bot that is down is a state
-    the roster renders, not an error that breaks the page."""
+async def _bot_get(client: httpx.AsyncClient, bot: registry.Bot, path: str) -> dict[str, Any]:
+    """GET one path on a bot pod. Never raises — a down bot is a rendered
+    state, not an error."""
     url = settings.bot_url_template.format(
         profile=bot.profile, api_port=settings.api_port
-    ) + "/api/whoami"
+    ) + path
     headers = {"Authorization": f"Bearer {settings.control_token}"}
     try:
         res = await client.get(url, headers=headers)
@@ -114,6 +114,12 @@ async def _probe(client: httpx.AsyncClient, bot: registry.Bot) -> dict[str, Any]
         return {"reachable": True, **res.json()}
     except httpx.HTTPError as exc:
         return {"reachable": False, "error": type(exc).__name__}
+
+
+async def _probe(client: httpx.AsyncClient, bot: registry.Bot) -> dict[str, Any]:
+    """Ask one bot pod who it is. Never raises: a bot that is down is a state
+    the roster renders, not an error that breaks the page."""
+    return await _bot_get(client, bot, "/api/whoami")
 
 
 @app.get("/healthz")
@@ -430,6 +436,27 @@ async def create_farm(req: CreateFarm) -> dict[str, Any]:
 @app.get("/api/farms", dependencies=[Depends(require_token)])
 async def list_farms() -> dict[str, Any]:
     return {"farms": [_farm_payload(f) for f in farm_store.all()]}
+
+
+@app.get("/api/recordings", dependencies=[Depends(require_token)])
+async def list_recordings(limit: int = 100) -> dict[str, Any]:
+    """Every bot's recordings, grouped by bot, newest bot first.
+
+    The hub aggregates the lists but never streams media: video and frames are
+    fetched straight from the bot they belong to, so a replay does not become a
+    hub-shaped bottleneck.
+    """
+    reg = registry.load(settings.registry_path)
+    async with httpx.AsyncClient(timeout=settings.bot_probe_timeout_s, trust_env=False) as client:
+        results = await asyncio.gather(*(
+            _bot_get(client, b, f"/api/recordings?limit={max(1, min(limit, 500))}") for b in reg.bots
+        ))
+    return {
+        "bots": [
+            {"profile": b.profile, **r}
+            for b, r in zip(reg.bots, results, strict=True)
+        ],
+    }
 
 
 @app.get("/api/farms/{farm_id}", dependencies=[Depends(require_token)])

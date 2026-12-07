@@ -38,6 +38,7 @@ from .escalation import (
 )
 from .llm import LLMClient
 from .plan_model import PlanRejected, StepFailure
+from .recordings import start_recording, stop_recording
 from .urlguard import UrlRejected, public_url_reason, validate_public_http_url
 
 #: How many times one task may be re-planned by an operator amendment before it
@@ -856,11 +857,13 @@ class TaskRunner:
         self.activity.reset()
         self.control = Control()
         self._attach(self.activity, self.control)
+        rec = start_recording(self.settings, self.activity, task.id, self.session.page)
         try:
             await self._run_task(task)
         finally:
             self._attach(self.activity, None)
             self.control = None
+            await stop_recording(rec, task.status.value)
 
     async def _bind_account(self) -> None:
         """Make the session match the account the store says is active.

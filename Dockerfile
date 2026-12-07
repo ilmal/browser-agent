@@ -13,6 +13,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Display stack + runtime libs Chrome needs.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        ffmpeg \
         xvfb \
         x11vnc \
         novnc \

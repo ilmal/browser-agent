@@ -232,6 +232,9 @@ spec:
             # would route the in-cluster LLM call through the proxy and fail.
             # Chrome receives this explicitly at launch instead.
             - { name: BROWSER_PROXY, value: "socks5://office-proxy.crawl.svc.cluster.local:1080" }
+            # Recordings off by default in the manifest: the volume decides
+            # whether they exist. deploy.sh (which creates the PV) turns them on.
+            - { name: RECORDINGS_ENABLED, value: "false" }
           envFrom:
             - secretRef: { name: browser-agent-secrets }
           resources:
@@ -240,6 +243,11 @@ spec:
           volumeMounts:
             - { name: profile, mountPath: /profiles }
             - { name: data, mountPath: /data }
+            # Recordings (frames + step tracks + mp4): the shared /mnt/2
+            # volume, never the 1 GiB data PVC. The PV is created by
+            # k8s/local/recordings.yaml; optional so a cluster without it
+            # still boots, with recording skipped (RECORDINGS_ENABLED decides).
+            - { name: recordings, mountPath: /recordings, readOnly: false }
             # The operator's recipe library, read-only: the hub is its only
             # writer. Mounted as a whole directory, never with subPath — a
             # subPath mount never receives an update, so an edit would not reach
@@ -259,6 +267,8 @@ spec:
           persistentVolumeClaim: { claimName: profile-x }
         - name: data
           persistentVolumeClaim: { claimName: data-x }
+        - name: recordings
+          persistentVolumeClaim: { claimName: recordings }
         # Optional on purpose: a cluster that never created the ConfigMap must
         # still boot, with the built-in recipes as they were written in Python.
         - name: recipes
