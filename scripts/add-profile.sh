@@ -200,6 +200,11 @@ spec:
           volumeMounts:
             - { name: profile, mountPath: /profiles }
             - { name: data, mountPath: /data }
+            # Recordings (frames + step tracks + mp4): the shared /mnt/2 PV.
+            # Created by k8s/local/recordings.yaml; a cluster without it keeps
+            # the pod Pending, so the manifest's RECORDINGS_ENABLED stays the
+            # switch. Mounted read-write in every profile, same as profile-x.
+            - { name: recordings, mountPath: /recordings, readOnly: false }
             # The shared recipe library, read-only. Whole-directory, never
             # subPath: a subPath mount never receives an update, so an edit
             # would not reach a running pod.
@@ -217,6 +222,8 @@ spec:
           persistentVolumeClaim: { claimName: profile-$NAME }
         - name: data
           persistentVolumeClaim: { claimName: data-$NAME }
+        - name: recordings
+          persistentVolumeClaim: { claimName: recordings }
         # Optional: a cluster that never created the ConfigMap still boots, with
         # the built-in recipes exactly as they were written in Python.
         - name: recipes
