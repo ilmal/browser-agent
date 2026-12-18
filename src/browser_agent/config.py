@@ -259,6 +259,12 @@ class Settings:
     recordings_root: Path = Path("/recordings")
     recordings_fps: float = 2.0
 
+    # Computer-use bench: the raw-screenshot VLM arm. External and optional —
+    # an OpenAI-compatible /v1/chat/completions endpoint (the Qwen3.5-4B
+    # llama-server on cn1 in prod); unset means the arm reports as unconfigured.
+    cu_vlm_url: str = ""
+    cu_vlm_model: str = ""
+
     @property
     def profile_root(self) -> Path:
         """This bot's profile volume directory: /profiles/<profile>.
@@ -406,4 +412,6 @@ def load_settings() -> Settings:
         recordings_enabled=_env("RECORDINGS_ENABLED", "false").lower() in {"1", "true", "yes"},
         recordings_root=Path(_env("RECORDINGS_ROOT", "/recordings")),
         recordings_fps=_env_float("RECORDINGS_FPS", 2.0),
+        cu_vlm_url=_env("CU_VLM_URL"),
+        cu_vlm_model=_env("CU_VLM_MODEL"),
     )

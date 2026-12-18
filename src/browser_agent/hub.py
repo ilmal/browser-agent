@@ -122,6 +122,30 @@ async def _probe(client: httpx.AsyncClient, bot: registry.Bot) -> dict[str, Any]
     return await _bot_get(client, bot, "/api/whoami")
 
 
+async def _bot_post(client: httpx.AsyncClient, bot: registry.Bot, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    """POST one path on a bot pod. Mirrors ``_bot_get``: never raises; a down bot
+    or a 4xx/5xx comes back as data so the page can render it."""
+    url = settings.bot_url_template.format(
+        profile=bot.profile, api_port=settings.api_port
+    ) + path
+    headers = {"Authorization": f"Bearer {settings.control_token}"}
+    try:
+        res = await client.post(url, json=body, headers=headers)
+        if res.status_code >= 400:
+            return {"reachable": False, "status": res.status_code, "error": res.text[:200]}
+        return {"reachable": True, **res.json()}
+    except httpx.HTTPError as exc:
+        return {"reachable": False, "error": type(exc).__name__}
+
+
+def _bot_or_404(profile: str) -> registry.Bot:
+    reg = registry.load(settings.registry_path)
+    for b in reg.bots:
+        if b.profile == profile:
+            return b
+    raise HTTPException(status_code=404, detail=f"no bot named {profile}")
+
+
 @app.get("/healthz")
 async def healthz() -> dict[str, Any]:
     reg = registry.load(settings.registry_path)
@@ -436,6 +460,70 @@ async def create_farm(req: CreateFarm) -> dict[str, Any]:
 @app.get("/api/farms", dependencies=[Depends(require_token)])
 async def list_farms() -> dict[str, Any]:
     return {"farms": [_farm_payload(f) for f in farm_store.all()]}
+
+
+@app.get("/api/diag", dependencies=[Depends(require_token)])
+async def diag_all() -> dict[str, Any]:
+    """Diagnostics cards, one per bot, probed in parallel."""
+    reg = registry.load(settings.registry_path)
+    async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
+        results = await asyncio.gather(*(
+            _bot_get(client, b, "/api/diag") for b in reg.bots
+        ))
+    return {"bots": [{"profile": b.profile, "name": b.name or b.profile, **r}
+                     for b, r in zip(reg.bots, results, strict=True)]}
+
+
+@app.post("/api/bots/{profile}/stress", dependencies=[Depends(require_token)])
+async def stress_bot(profile: str, req: dict[str, Any]) -> dict[str, Any]:
+    """Fan a stress burst to one bot (the bot's own serial queue does the rest)."""
+    bot = _bot_or_404(profile)
+    async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
+        return await _bot_post(client, bot, "/api/stress", req)
+
+
+@app.post("/api/bots/{profile}/bench", dependencies=[Depends(require_token)])
+async def bench_bot(profile: str, req: dict[str, Any]) -> dict[str, Any]:
+    """Start the perception bench on one bot."""
+    bot = _bot_or_404(profile)
+    async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
+        return await _bot_post(client, bot, "/api/bench", req)
+
+
+@app.get("/api/bots/{profile}/bench", dependencies=[Depends(require_token)])
+async def bench_bot_list(profile: str, limit: int = 50) -> dict[str, Any]:
+    bot = _bot_or_404(profile)
+    async with httpx.AsyncClient(timeout=settings.bot_probe_timeout_s, trust_env=False) as client:
+        return await _bot_get(client, bot, f"/api/bench?limit={max(1, min(limit, 500))}")
+
+
+@app.get("/api/bots/{profile}/bench/{bench_id}", dependencies=[Depends(require_token)])
+async def bench_bot_get(profile: str, bench_id: str) -> dict[str, Any]:
+    bot = _bot_or_404(profile)
+    async with httpx.AsyncClient(timeout=settings.bot_probe_timeout_s, trust_env=False) as client:
+        return await _bot_get(client, bot, f"/api/bench/{bench_id}")
+
+
+@app.delete("/api/bots/{profile}/recordings/{run_id}", dependencies=[Depends(require_token)])
+async def delete_recording(profile: str, run_id: str) -> dict[str, Any]:
+    """Delete one recording on one bot (proxied; the bot owns the volume)."""
+    import re as _re
+
+    if not _re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,63}", run_id):
+        raise HTTPException(status_code=404, detail="no recording with that id")
+    bot = _bot_or_404(profile)
+    url = settings.bot_url_template.format(
+        profile=bot.profile, api_port=settings.api_port
+    ) + f"/api/recordings/{run_id}"
+    headers = {"Authorization": f"Bearer {settings.control_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
+            res = await client.delete(url, headers=headers)
+            if res.status_code >= 400:
+                raise HTTPException(status_code=res.status_code, detail=res.text[:200])
+            return res.json()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"bot unreachable: {type(exc).__name__}") from exc
 
 
 @app.get("/api/recordings", dependencies=[Depends(require_token)])

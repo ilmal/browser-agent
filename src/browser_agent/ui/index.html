@@ -522,6 +522,12 @@
       <div id="recipes" class="rl"></div>
     </section>
 
+    <section id="sec-recordings">
+      <h2>Recordings</h2>
+      <p class="sub">Replay this bot's runs: the frame, the decision track and the video.</p>
+      <div id="recordings" class="rl"></div>
+    </section>
+
     <section id="sec-sched">
       <h2>Schedules</h2>
       <p class="sub">Run a recipe on a cron. Schedules fire while this pod is up.</p>
@@ -1082,6 +1088,30 @@ $("follow-latest").onclick = () => {
   const live = c ? (c.thread_id || c.id) : (state.tasks[0] ? state.tasks[0].thread_id : null);
   if (live) openThread(live);
 };
+
+// -- recordings ---------------------------------------------------------------
+
+async function loadRecordings() {
+  const el = $("recordings");
+  if (!el || !document.body.classList.contains("drawer-open")) return;
+  try {
+    const d = await api("/api/recordings?limit=20");
+    const recs = d.recordings || [];
+    if (!recs.length) {
+      el.innerHTML = `<div class="muted">No recordings yet${d.enabled ? "" : " (RECORDINGS_ENABLED is off)"}.</div>`;
+      return;
+    }
+    el.innerHTML = recs.map(r => `
+      <div class="rec-row">
+        <span class="status ${esc(r.outcome || "failed")}">${esc(r.outcome || "?")}</span>
+        <span class="muted">${r.steps || 0} steps · ${r.frames || 0} frames</span>
+        ${r.video ? `<video controls preload="none" width="240" src="${PREFIX}/api/recordings/${encodeURIComponent(r.run_id)}/video"></video>` : ""}
+      </div>`).join("");
+  } catch (e) {
+    el.innerHTML = `<div class="muted">${esc(e.message)}</div>`;
+  }
+}
+setInterval(() => { if (!document.hidden) loadRecordings(); }, 8000);
 
 // -- history ------------------------------------------------------------------
 

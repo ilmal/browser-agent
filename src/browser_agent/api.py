@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import shutil
+import time
 import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -23,6 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from . import recipes  # noqa: F401  (importing registers every built-in recipe)
+from .bench import list_results, get_result, run_bench, stress_payloads, screenshot_probe
 from .accounts import AccountStore, load_accounts, remove_account, valid_account
 from .agent import make_agent_runner
 from .browser import BrowserSession, profile_exists
@@ -555,6 +557,208 @@ async def challenge() -> dict[str, Any]:
         "url": page.url,
         "challenge": None if found is None else {"kind": found.kind.value, "detail": found.detail},
     }
+
+
+# -- /api/call: the synchronous adapter for the agents platform -------------
+
+
+class CallRequest(BaseModel):
+    task: str
+    url: str = ""
+    wait_secs: int = 120
+    recipe: str = "plan.task"
+
+
+_TERMINAL = {TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.BLOCKED}
+
+
+@app.post("/api/call", dependencies=[Depends(require_token)])
+async def call(req: CallRequest) -> dict[str, Any]:
+    """Run one task to its terminal state and return the outcome.
+
+    This is the contract the agents platform's tool gateway calls: give it an
+    instruction (and optionally a URL), get back a status and result. It is
+    deliberately synchronous and bounded — no scheduling, no farm concepts; the
+    caller decides what to do with the outcome.
+    """
+    text = req.task.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="task is empty")
+    wait = max(1, min(req.wait_secs, 900))
+    payload: dict[str, Any] = {"task": text}
+    if req.url.strip():
+        payload["url"] = req.url.strip()
+    try:
+        task = runner.submit(route(text, req.recipe), payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    opening = _task_text(task)
+    if opening:
+        threads.say(task.thread_id, "operator", "instruction", opening, at=task.created_at)
+    deadline = time.time() + wait
+    while time.time() < deadline and task.status not in _TERMINAL:
+        await asyncio.sleep(0.25)
+    status = "timeout" if task.status not in _TERMINAL else task.status.value
+    rec = None
+    try:
+        mf = settings.recordings_root / task.id / "manifest.json"
+        if mf.exists():
+            rec = json.loads(mf.read_text())
+    except Exception:
+        rec = None
+    return {
+        "status": status,
+        "result": task.result,
+        "detail": task.detail,
+        "run_id": task.id,
+        "recordings": rec,
+    }
+
+
+# -- computer-use bench, stress and diagnostics ------------------------------
+
+_bench_lock = asyncio.Lock()
+_bench_current: dict[str, Any] = {}
+
+
+class BenchRequest(BaseModel):
+    arms: list[str] = ["dom"]
+
+
+class StressRequest(BaseModel):
+    n: int = 1
+    url: str = ""
+    task: str = "read the main heading of the page"
+    recipe: str = "plan.task"
+
+
+async def _bench_page():
+    """An isolated page for the bench — never the live logged-in profile."""
+    from playwright.async_api import async_playwright
+
+    pw = await async_playwright().start()
+    browser = await pw.chromium.launch(headless=True)
+    page = await browser.new_page(viewport={"width": 412, "height": 915})
+
+    async def close() -> None:
+        with contextlib.suppress(Exception):
+            await browser.close()
+            await pw.stop()
+
+    return page, close
+
+
+@app.post("/api/bench", dependencies=[Depends(require_token)])
+async def start_bench(req: BenchRequest) -> dict[str, Any]:
+    """Run the perception bench over the 18 fixtures, in the background.
+
+    One at a time per pod: the bench drives a throwaway headless browser (never
+    the live logged-in profile), and two concurrent runs would only fight over
+    the same GPU model behind the VLM arm. The result lands in DATA_ROOT/bench/.
+    """
+    if _bench_lock.locked():
+        raise HTTPException(status_code=409, detail="a bench is already running")
+    arms = [a for a in req.arms if a in ("dom", "vlm")] or ["dom"]
+
+    async def _job() -> None:
+        async with _bench_lock:
+            page = None
+            closer = None
+            try:
+                page, closer = await _bench_page()
+                _bench_current["status"] = "running"
+                res = await run_bench(settings, page_factory=lambda: page, arms=arms)
+                _bench_current.clear()
+                _bench_current.update({"status": "done", "result": res.to_dict()})
+            except Exception as exc:
+                log.warning("bench failed", exc_info=True)
+                _bench_current.clear()
+                _bench_current.update({"status": "failed", "detail": f"{type(exc).__name__}: {exc}"})
+            finally:
+                if closer is not None:
+                    await closer()
+
+    asyncio.create_task(_job())
+    _bench_current.clear()
+    _bench_current.update({"status": "running", "arms": arms})
+    return {"started": True, "arms": arms}
+
+
+@app.get("/api/bench", dependencies=[Depends(require_token)])
+async def bench_list(limit: int = 50) -> dict[str, Any]:
+    from .bench import BASELINES
+
+    return {
+        "profile": settings.profile,
+        "baselines": BASELINES,
+        "results": list_results(settings, limit),
+        "running": _bench_current if _bench_current.get("status") == "running" else None,
+        "vlm_configured": bool(settings.cu_vlm_url),
+    }
+
+
+@app.get("/api/bench/{bench_id}", dependencies=[Depends(require_token)])
+async def bench_get(bench_id: str) -> dict[str, Any]:
+    res = get_result(settings, bench_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="no bench with that id")
+    return res
+
+
+@app.post("/api/stress", dependencies=[Depends(require_token)])
+async def stress(req: StressRequest) -> dict[str, Any]:
+    """Queue n identical asks — a repetition and queue-depth stress of this bot.
+
+    The runner is serial by design (one profile, one browser), so this measures
+    per-attempt time and failure rate under repetition, not parallel load.
+    """
+    task_text = req.task.strip()
+    if not task_text:
+        raise HTTPException(status_code=400, detail="task is empty")
+    payloads = stress_payloads(req.n, url=req.url.strip(), task=task_text)
+    ids = []
+    for p in payloads:
+        task = runner.submit(req.recipe, p)
+        ids.append(task.id)
+    return {"queued": len(ids), "task_ids": ids}
+
+
+@app.get("/api/diag", dependencies=[Depends(require_token)])
+async def diag() -> dict[str, Any]:
+    """Environment checks for the computer-use hub: is everything that a task
+    depends on actually working right now."""
+    from .recordings import free_bytes
+
+    out: dict[str, Any] = {
+        "profile": settings.profile,
+        "operator": settings.operator_name,
+        "browser_running": session.is_running(),
+        "recordings_enabled": settings.recordings_enabled,
+        "recordings_free_bytes": free_bytes(settings.recordings_root),
+        "llm_reachable": await runner.llm.healthy(),
+    }
+    try:
+        page = await session.page()
+        out["screenshot_ms"] = await screenshot_probe(page)
+        out["page_url"] = page.url
+        ch = await detect_challenge(page)
+        out["challenge"] = None if ch is None else {"kind": ch.kind.value, "detail": ch.detail}
+        # Egress IP: a throwaway tab in the same context, so it goes through the
+        # browser's own proxy. Best-effort and bounded — diag must stay fast.
+        try:
+            ctx = await session.start()
+            probe = await ctx.new_page()
+            try:
+                await probe.goto("https://api.ipify.org", timeout=8000, wait_until="domcontentloaded")
+                out["egress_ip"] = (await probe.inner_text("body"))[:64].strip()
+            finally:
+                await probe.close()
+        except Exception:
+            out["egress_ip"] = ""
+    except Exception as exc:
+        out["screenshot_ms"] = -1
+        out["detail"] = str(exc)
+    return out
 
 
 # -- tasks -----------------------------------------------------------------

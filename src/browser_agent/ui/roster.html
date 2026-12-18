@@ -307,7 +307,8 @@
   <h1>bots</h1>
   <nav class="tabs" id="tabs">
     <button type="button" class="tab on" data-tab="bots">Bots</button>
-    <button type="button" class="tab" data-tab="farms">Farms</button>
+    <button type="button" class="tab" data-tab="cu">Computer use</button>
+    <button type="button" class="tab" data-tab="recordings">Recordings</button>
   </nav>
   <span id="bots-pills" class="row" style="gap:6px">
     <span class="pill" id="p-operator">…</span>
@@ -430,6 +431,63 @@
         </div>
       </div>
       <div id="farms-list" class="farms"><div class="empty">Loading…</div></div>
+    </section>
+  </div>
+
+  <!-- ============================== COMPUTER USE ============================== -->
+  <div class="view" id="view-cu">
+    <section id="sec-cu">
+      <h2>Computer use</h2>
+      <p class="sub">
+        Control, debug, and stress-test the browser environment. Diagnostics per
+        bot; the perception bench runs the 18-fixture corpus in the bot's pod and
+        compares accuracy and speed against the recorded baselines.
+      </p>
+      <div id="cu-diag" class="farms"><div class="empty">Loading…</div></div>
+      <h2 style="margin-top:22px">Perception bench</h2>
+      <div class="card">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="cu-bot" class="muted">Bot</label>
+          <select id="cu-bot"></select>
+          <label class="muted"><input type="checkbox" id="cu-arm-dom" checked> DOM arm</label>
+          <label class="muted"><input type="checkbox" id="cu-arm-vlm"> VLM arm (needs CU_VLM_URL)</label>
+          <button type="button" class="pri" id="cu-run-bench">Run bench</button>
+          <span class="muted" id="cu-bench-state"></span>
+        </div>
+        <div id="cu-bench-out" style="margin-top:10px"></div>
+      </div>
+      <h2 style="margin-top:22px">Stress</h2>
+      <div class="card">
+        <p class="muted" style="margin-top:0">
+          Queue N identical tasks on one bot. The bot is serial (one browser, one login),
+          so this measures time-per-attempt and failure rate under repetition.
+        </p>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="st-bot" class="muted">Bot</label>
+          <select id="st-bot"></select>
+          <label for="st-n" class="muted">N</label>
+          <input id="st-n" type="number" min="1" max="50" value="3" style="width:70px">
+          <label for="st-url" class="muted">URL</label>
+          <input id="st-url" placeholder="https://example.com" style="min-width:220px">
+          <label for="st-task" class="muted">Task</label>
+          <input id="st-task" value="read the main heading of the page" style="min-width:220px">
+          <button type="button" class="pri" id="st-go">Queue stress</button>
+          <span class="muted" id="st-out"></span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ============================== RECORDINGS ============================== -->
+  <div class="view" id="view-recordings">
+    <section id="sec-recordings">
+      <h2>Recordings</h2>
+      <p class="sub">
+        Every run can be replayed: frames + the decision track + an mp4. Use this to
+        review what went wrong and what to fix. Recordings are kept on the shared
+        volume for 30 days.
+      </p>
+      <div id="rec-list" class="farms"><div class="empty">Loading…</div></div>
     </section>
   </div>
 
@@ -586,11 +644,13 @@ function parseRoute() {
   const m = h.match(/^#\/farm\/([A-Za-z0-9_-]+)/);
   if (m) return { view: "room", farmId: m[1] };
   if (h.startsWith("#/farms")) return { view: "farms" };
+  if (h.startsWith("#/cu")) return { view: "cu" };
+  if (h.startsWith("#/recordings")) return { view: "recordings" };
   return { view: "bots" };
 }
 
 function showView(name) {
-  for (const v of ["bots", "farms", "room"]) {
+  for (const v of ["bots", "farms", "room", "cu", "recordings"]) {
     const el = $("view-" + v);
     const on = v === name;
     if (on && !el.classList.contains("on") && routeName !== name) {
@@ -600,7 +660,7 @@ function showView(name) {
     el.classList.toggle("on", on);
   }
   document.querySelectorAll("#tabs .tab").forEach(t =>
-    t.classList.toggle("on", t.dataset.tab === (name === "room" ? "farms" : name)));
+    t.classList.toggle("on", t.dataset.tab === name || (name === "room" && t.dataset.tab === "farms")));
   $("bots-pills").classList.toggle("hidden", name !== "bots");
   routeName = name;
 }
@@ -614,6 +674,8 @@ function route() {
   }
   showView(r.view);
   if (r.view === "farms") { ensureFarmForm(); refreshFarms().catch(() => {}); }
+  if (r.view === "cu") { refreshDiag().catch(() => {}); refreshBench().catch(() => {}); }
+  if (r.view === "recordings") { refreshRecordings().catch(() => {}); }
 }
 
 // ============================== bots (roster) ==============================
@@ -1445,6 +1507,173 @@ async function pollThreads() {
   }
 }
 
+// ============================== computer use ==============================
+
+let diagData = null;     // GET /api/diag
+let recData = null;      // GET /api/recordings
+let benchState = null;   // GET /api/bots/<p>/bench while polling
+
+function botPicker(selectId, bots) {
+  const sel = $(selectId);
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = (bots || []).map(b =>
+    `<option value="${esc(b.profile)}">${esc(b.display_name || b.profile)}</option>`).join("");
+  if (cur && (bots || []).some(b => b.profile === cur)) sel.value = cur;
+}
+
+function fmtBytes(n) {
+  if (n == null) return "–";
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+  return (n / 1073741824).toFixed(1) + " GB";
+}
+
+function diagCard(b) {
+  if (!b.reachable) {
+    return `<div class="card bot off"><div class="top"><div class="idbox">
+      <div class="name">${esc(b.name || b.profile)}</div><div class="slug">${esc(b.profile)}</div></div>
+      ${statusPill({ reachable: false })}</div>
+      <div class="muted">${esc(b.error || "pod not responding")}</div></div>`;
+  }
+  const ok = (v) => v ? `<span class="pill ok">ok</span>` : `<span class="pill bad">fail</span>`;
+  const shot = b.screenshot_ms;
+  return `<div class="card bot">
+    <div class="top"><div class="idbox">
+      <div class="name">${esc(b.name || b.profile)}</div><div class="slug">${esc(b.profile)}</div></div>
+      ${ok(b.browser_running)}</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
+      <span class="pill" title="One screenshot from the live page; the recorder and the bench depend on it.">
+        screenshot: ${shot >= 0 ? shot + " ms" : "FAILED"}</span>
+      <span class="pill" title="Whether the LLM fallback can reach its model.">llm: ${ok(b.llm_reachable)}</span>
+      <span class="pill" title="Free space on the recordings volume.">
+        recordings: ${b.recordings_enabled ? fmtBytes(b.recordings_free_bytes) + " free" : "off"}</span>
+      ${b.egress_ip ? `<span class="pill" title="Public IP the browser egresses from.">egress: ${esc(b.egress_ip)}</span>` : ""}
+      ${b.challenge ? `<span class="pill bad">${esc(b.challenge.kind)}</span>` : ""}
+    </div>
+    ${b.page_url ? `<div class="muted" style="margin-top:6px;font-size:12px">${esc(b.page_url)}</div>` : ""}
+  </div>`;
+}
+
+async function refreshDiag() {
+  diagData = await api("/api/diag");
+  const bots = diagData.bots || [];
+  $("cu-diag").innerHTML = bots.length ? bots.map(diagCard).join("") : `<div class="empty">No bots on the roster.</div>`;
+  botPicker("cu-bot", bots);
+  botPicker("st-bot", bots);
+}
+
+function benchTable(res) {
+  const rows = res.rows || [];
+  const sum = res.summary || {};
+  let html = `<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">` +
+    Object.entries(sum).map(([arm, s]) =>
+      `<span class="pill">${esc(arm)}: ${s.hit}/${s.total} (${Math.round((s.accuracy || 0) * 100)}%) · ${s.avg_s}s avg</span>`
+    ).join("") + `</div>`;
+  html += `<table class="tbl"><thead><tr><th>fixture</th><th>arm</th><th>hit</th><th>s</th><th>picked</th></tr></thead><tbody>`;
+  for (const r of rows) {
+    html += `<tr><td>${esc(r.fixture)}</td><td>${esc(r.arm)}</td>
+      <td>${r.hit ? "yes" : "no"}</td><td>${r.seconds}</td><td>${esc(r.picked)}</td></tr>`;
+  }
+  return html + `</tbody></table>`;
+}
+
+let benchPollTimer = null;
+
+async function refreshBench() {
+  const bot = $("cu-bot") ? $("cu-bot").value : "";
+  const out = $("cu-bench-out");
+  if (!bot) { out.innerHTML = ""; return; }
+  try {
+    const d = await api(`/api/bots/${encodeURIComponent(bot)}/bench`);
+    if (!d.reachable) { out.innerHTML = `<div class="muted">Bot unreachable.</div>`; return; }
+    const results = d.results || [];
+    let html = "";
+    if (d.running) {
+      html += `<div class="muted">Bench running…</div>`;
+      if (!benchPollTimer) benchPollTimer = setInterval(refreshBench, 4000);
+    } else {
+      if (benchPollTimer) { clearInterval(benchPollTimer); benchPollTimer = null; }
+    }
+    if (results.length) {
+      html += `<div class="muted" style="margin-bottom:6px">Latest: ${new Date(results[0].finished_at * 1000).toLocaleString()}</div>`;
+      html += benchTable(results[0]);
+    } else if (!d.running) {
+      html += `<div class="empty">No bench has run on this bot yet.</div>`;
+    }
+    if (d.baselines) {
+      html += `<div class="muted" style="margin-top:10px">Recorded baselines: ` +
+        Object.entries(d.baselines).map(([k, v]) =>
+          `${esc(k)} ${Math.round(v.accuracy * 100)}% @ ${v.avg_s}s`).join(" · ") + `</div>`;
+    }
+    out.innerHTML = html;
+  } catch (e) { out.innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+}
+
+async function runBench() {
+  const bot = $("cu-bot").value;
+  const arms = [];
+  if ($("cu-arm-dom").checked) arms.push("dom");
+  if ($("cu-arm-vlm").checked) arms.push("vlm");
+  if (!arms.length) { $("cu-bench-state").textContent = "pick at least one arm"; return; }
+  try {
+    const res = await api(`/api/bots/${encodeURIComponent(bot)}/bench`, {
+      method: "POST", body: JSON.stringify({ arms }),
+    });
+    $("cu-bench-state").textContent = res.reachable === false ? (res.error || "failed to start") : "started";
+  } catch (e) { $("cu-bench-state").textContent = e.message; }
+  refreshBench().catch(() => {});
+}
+
+async function queueStress() {
+  const bot = $("st-bot").value;
+  const n = Math.max(1, Math.min(50, parseInt($("st-n").value || "1", 10)));
+  const body = { n, url: $("st-url").value.trim(), task: $("st-task").value.trim() };
+  try {
+    const res = await api(`/api/bots/${encodeURIComponent(bot)}/stress`, {
+      method: "POST", body: JSON.stringify(body),
+    });
+    $("st-out").textContent = res.reachable === false
+      ? (res.error || "failed") : `queued ${res.queued}`;
+  } catch (e) { $("st-out").textContent = e.message; }
+}
+
+// ============================== recordings ==============================
+
+function recordingCard(r, profile) {
+  const kind = r.outcome === "done" ? "ok" : (r.outcome === "blocked" ? "warn" : "bad");
+  const vid = r.video ? `<video controls preload="none" style="width:100%;max-width:480px;border-radius:8px" src="/b/${esc(profile)}/api/recordings/${esc(r.run_id)}/video"></video>` : `<span class="muted">no video (encode pending or unavailable)</span>`;
+  return `<div class="card">
+    <div class="top">
+      <div class="idbox"><div class="name">${esc(profile)} · ${esc(r.run_id)}</div></div>
+      <span class="pill ${kind}">${esc(r.outcome || "?")}</span>
+      <span class="pill">${r.steps || 0} steps</span>
+      <span class="pill">${r.frames || 0} frames</span>
+      <span class="pill">${fmtBytes(r.video_bytes || 0)}</span>
+      <button type="button" class="ghost danger" data-del-rec="${esc(profile)}:${esc(r.run_id)}">Delete</button>
+    </div>
+    <div style="margin-top:8px">${vid}</div>
+  </div>`;
+}
+
+async function refreshRecordings() {
+  recData = await api("/api/recordings");
+  const bots = (recData.bots || []).filter(b => b.reachable && (b.recordings || []).length);
+  const html = bots.length ? bots.map(b => `
+    <h2 style="margin-top:16px">${esc(b.profile)} <span class="muted" style="font-weight:400">${(b.recordings || []).length}</span></h2>
+    ${(b.recordings || []).map(r => recordingCard(r, b.profile)).join("")}
+  `).join("") : `<div class="empty">No recordings yet. Run a task on any bot and it lands here.</div>`;
+  $("rec-list").innerHTML = html;
+}
+
+async function deleteRecording(profile, runId) {
+  try {
+    await api(`/api/bots/${encodeURIComponent(profile)}/recordings/${encodeURIComponent(runId)}`, { method: "DELETE" });
+  } catch (e) {}
+  refreshRecordings().catch(() => {});
+}
+
 // ============================== events ==============================
 
 document.addEventListener("click", async (ev) => {
@@ -1457,8 +1686,18 @@ document.addEventListener("click", async (ev) => {
     if (routeName === "bots") refresh();
     else if (routeName === "farms") refreshFarms();
     else if (routeName === "room") { pollFarms(); pollThreads(); }
+    else if (routeName === "cu") { refreshDiag().catch(() => {}); refreshBench().catch(() => {}); }
+    else if (routeName === "recordings") refreshRecordings().catch(() => {});
     return;
   }
+  if (t.id === "cu-run-bench") { runBench(); return; }
+  if (t.id === "st-go") { queueStress(); return; }
+  if (t.dataset.delRec) {
+    const i = t.dataset.delRec.indexOf(":");
+    if (i > 0) deleteRecording(t.dataset.delRec.slice(0, i), t.dataset.delRec.slice(i + 1));
+    return;
+  }
+  if (t.id === "cu-bot") { refreshBench().catch(() => {}); return; }
   if (t.classList.contains("farm-card") && t.dataset.farm) {
     location.hash = "#/farm/" + t.dataset.farm; return;
   }

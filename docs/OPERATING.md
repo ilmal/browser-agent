@@ -176,6 +176,44 @@ curl -X POST http://localhost:8899/api/schedules \
 Keep cadence human. Several profiles firing on the same minute is a pattern a
 site can see; stagger them.
 
+## Computer-use hub (browser.ilmal.se)
+
+browser.ilmal.se is the control, debug, analyze and stress-test surface for the
+computer-use environment. Bots are the environments; the dashboard has three
+tabs:
+
+- **Bots** — the roster. Each bot is one browser and one login.
+- **Computer use** — per-bot diagnostics (`/api/diag`: browser up, screenshot
+  latency, LLM reachability, recordings volume, egress IP, any challenge), the
+  perception bench (`POST /api/bench {arms:[dom,vlm]}` — 18 fixture pages, DOM
+  arm via the LLM picker, VLM arm via `CU_VLM_URL` when configured; results in
+  `DATA_ROOT/bench/`), and a stress burst (`POST /api/stress {n,url,task}` —
+  n identical asks on the bot's serial queue).
+- **Recordings** — every run's frames, step track and mp4, aggregated across bots
+  (`GET /api/recordings`). Recordings live on `RECORDINGS_ROOT` (in prod the
+  shared `/mnt/2/agent-recordings` volume, never the 1 GiB data PVC), are
+  written best-effort by `recordings.py` and pruned after 30 days. Per-bot
+  endpoints: `GET /api/recordings[/{id}[/steps|/video|/frames/N.jpg]]`,
+  `DELETE /api/recordings/{id}`.
+
+Run a stress burst only when no operator task is running on that bot — the
+runner is serial per bot by design, so a burst queues behind (and in front of)
+anything else it is asked to do.
+
+### `/api/call` — the adapter for agents.ilmal.se
+
+The agents platform's tool gateway calls a bot synchronously:
+
+```
+POST /api/call  {task, url?, wait_secs<=900}
+-> {status: done|failed|blocked|timeout, result, run_id, recordings: {manifest} | null}
+```
+
+Token-gated like every endpoint. It creates one task via the normal router,
+waits for a terminal state up to `wait_secs`, and returns the recording
+manifest when one was captured. No scheduling or farm concepts here — those are
+the agents platform's job.
+
 ## plan.task — freeform task, planned and executed
 
 `plan.task` takes `{"task": "<freeform instruction>"}`. A fast text model
