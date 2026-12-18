@@ -600,12 +600,21 @@ async def call(req: CallRequest) -> dict[str, Any]:
         await asyncio.sleep(0.25)
     status = "timeout" if task.status not in _TERMINAL else task.status.value
     rec = None
-    try:
-        mf = settings.recordings_root / task.id / "manifest.json"
-        if mf.exists():
-            rec = json.loads(mf.read_text())
-    except Exception:
-        rec = None
+    # The status flips terminal inside the run; the recorder writes its manifest
+    # (and encodes the mp4) in the runner's finally — milliseconds later. Wait
+    # for that briefly so a caller that asked for one synchronous call gets the
+    # recording with it, instead of a null that depends on timing.
+    run_dir = settings.recordings_root / task.id
+    if status != "timeout" and run_dir.is_dir():
+        mf = run_dir / "manifest.json"
+        for _ in range(100):  # up to ~10 s
+            if mf.exists():
+                try:
+                    rec = json.loads(mf.read_text())
+                except Exception:
+                    rec = None
+                break
+            await asyncio.sleep(0.1)
     return {
         "status": status,
         "result": task.result,
