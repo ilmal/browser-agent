@@ -57,7 +57,9 @@ async def _lifespan(app: FastAPI) -> Any:
     await farm_runner.stop()
 
 
-app = FastAPI(title="browser-agent roster", lifespan=_lifespan)
+# docs/openapi off (SEC-R2-BROWSERDESK-05): unauthenticated on the tailnet
+# through nginx, and the schema enumerates every route.
+app = FastAPI(title="browser-agent roster", lifespan=_lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 # -- auth ------------------------------------------------------------------
@@ -148,8 +150,8 @@ def _bot_or_404(profile: str) -> registry.Bot:
 
 @app.get("/healthz")
 async def healthz() -> dict[str, Any]:
-    reg = registry.load(settings.registry_path)
-    return {"ok": True, "profile": settings.profile, "bots": len(reg.bots)}
+    # Liveness only; the bot count was unauthenticated state (SEC-R2-BROWSERDESK-05).
+    return {"ok": True}
 
 
 @app.get("/api/bots", dependencies=[Depends(require_token)])

@@ -189,7 +189,10 @@ async def lifespan(app: FastAPI):
         await session.stop()
 
 
-app = FastAPI(title="browser-agent", lifespan=lifespan)
+# docs/openapi off: the schema maps every route, and nginx proxies only the
+# routes it names — /docs would enumerate them all on the tailnet without a
+# bearer (SEC-R2-BROWSERDESK-05).
+app = FastAPI(title="browser-agent", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 # -- the path this bot is reached under ------------------------------------
@@ -331,13 +334,10 @@ class RetryRequest(BaseModel):
 
 @app.get("/healthz")
 async def healthz() -> dict[str, Any]:
-    return {
-        "ok": True,
-        "profile": settings.profile,
-        "account": session.account,
-        "profile_initialised": profile_exists(settings, session.account),
-        "llm_enabled": runner.llm.enabled,
-    }
+    # Liveness only. The body used to carry profile/account/llm state, and
+    # /healthz is unauthenticated because the k8s probes call it (SEC-R2-
+    # BROWSERDESK-05); that state is on /api/state behind require_token.
+    return {"ok": True}
 
 
 @app.get("/api/whoami", dependencies=[Depends(require_token)])
