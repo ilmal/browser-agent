@@ -65,6 +65,8 @@ def _start_display(settings) -> list[subprocess.Popen]:
                     "-forever",
                     "-shared",
                     "-nopw",
+                    "-listen",
+                    "127.0.0.1",
                     "-rfbport",
                     "5900",
                     "-quiet",
