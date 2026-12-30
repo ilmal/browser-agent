@@ -194,6 +194,7 @@ def hub_env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("REGISTRY_PATH", str(tmp_path / "bots.json"))
     monkeypatch.setenv("PROFILES_ROOT", str(tmp_path / "profiles"))
     monkeypatch.setenv("CONTROL_TOKEN", "test-token")
+    monkeypatch.setenv("HUB_TOKEN", "test-token")
     monkeypatch.setenv("BOT_PROBE_TIMEOUT_S", "0.2")
     # The recipe library the hub writes for every bot to read. A fresh one per
     # test, so an edit in one test cannot be seen by the next.
@@ -259,6 +260,34 @@ def test_roster_requires_the_token(hub_env):
         assert client.get("/api/bots", headers={"Authorization": "Bearer wrong"}).status_code == 401
         ok = client.get("/api/bots", headers={"Authorization": "Bearer test-token"})
         assert ok.status_code == 200
+
+
+def test_hub_token_is_its_own_secret_not_the_bot_token(hub_env, monkeypatch):
+    """SEC-R2-BROWSERDESK-01: every bot pod holds CONTROL_TOKEN, so the hub
+    must not accept it. HUB_TOKEN is a separate secret and there is no fallback:
+    unset means 503, not "use the bot token"."""
+    from fastapi.testclient import TestClient
+
+    import importlib
+
+    from browser_agent import config, hub
+
+    monkeypatch.setenv("CONTROL_TOKEN", "bot-token")
+    monkeypatch.setenv("HUB_TOKEN", "hub-token")
+    importlib.reload(config)
+    importlib.reload(hub)
+    with TestClient(hub.app) as client:
+        assert client.get("/api/bots",
+                          headers={"Authorization": "Bearer bot-token"}).status_code == 401
+        assert client.get("/api/bots",
+                          headers={"Authorization": "Bearer hub-token"}).status_code == 200
+
+    monkeypatch.delenv("HUB_TOKEN", raising=False)
+    importlib.reload(config)
+    importlib.reload(hub)
+    with TestClient(hub.app) as client:
+        assert client.get("/api/bots",
+                          headers={"Authorization": "Bearer bot-token"}).status_code == 503
 
 
 def test_duplicate_bot_is_refused_before_touching_the_cluster(hub_env):

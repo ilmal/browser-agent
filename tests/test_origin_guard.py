@@ -22,6 +22,7 @@ def guard_env(tmp_path, monkeypatch):
     monkeypatch.setenv("REGISTRY_PATH", str(tmp_path / "data" / "bots.json"))
     monkeypatch.setenv("PROFILES_ROOT", str(tmp_path / "profiles"))
     monkeypatch.setenv("CONTROL_TOKEN", "test-token")
+    monkeypatch.setenv("HUB_TOKEN", "test-token")
     monkeypatch.setenv("BOT_PROBE_TIMEOUT_S", "0.1")
     monkeypatch.setenv("RECIPES_DIR", str(tmp_path / "recipes"))
     importlib.reload(config)
