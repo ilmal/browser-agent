@@ -359,6 +359,10 @@ class _StallAgent(_FakeAgent):
     ``on_step_end`` after it. The page body mutates *during* the step, so a
     step that changed the page reads as changed at ``on_step_end`` — which is
     what the latch keys on.
+
+    The scripted action names ride the seam the latch actually reads:
+    ``state.last_model_output.action`` (0.13's ActionResult names nothing),
+    one model per action whose single populated field is the name.
     """
 
     plan: list = []  # per-step: the page body after that step finishes
@@ -370,12 +374,26 @@ class _StallAgent(_FakeAgent):
         for i, body in enumerate(type(self).plan):
             self.state.n_steps = i + 1
             self.state.last_result = [_FakeResult(n) for n in type(self).actions[i]]
+            self.state.last_model_output = _FakeOutput(type(self).actions[i])
             if on_step_start is not None:
                 await on_step_start(self)
             type(self).page.body = body
             if on_step_end is not None:
                 await on_step_end(self)
         return _FakeHistory()
+
+
+class _FakeChosenAction:
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def model_dump(self, exclude_unset=False, exclude_none=False, mode="python"):
+        return {self._name: {}}
+
+
+class _FakeOutput:
+    def __init__(self, names: list[str]) -> None:
+        self.action = [_FakeChosenAction(n) for n in names]
 
 
 class _FakeResult:

@@ -21,7 +21,7 @@ from .config import Settings
 from .escalation import Challenge, ChallengeKind, EscalationRequired, detect_challenge
 from .page_state import fingerprint
 from .recipes.harvest import harvest
-from .stall import AgentStalled, StallLatch, confirm_stall, step_mutating
+from .stall import AgentStalled, StallLatch, chosen_action_names, confirm_stall, step_mutating
 
 log = logging.getLogger(__name__)
 
@@ -257,13 +257,13 @@ def make_agent_runner(settings: Settings):
 
         async def on_step_end(a) -> None:
             _record_agent_step(a, log_)
-            actions = [
-                getattr(r, "name", None) or getattr(r, "action", None)
-                for r in (a.state.last_result or [])
-            ]
-            # No actions recorded means no evidence of a wait, so the step is
-            # treated as mutating: the latch must fire on the loops we have
-            # seen rather than be defeated by an empty result list.
+            # ActionResult names nothing in browser-use 0.13 (it records only
+            # outcomes), so the step's actions are read off the model output's
+            # chosen ActionModels instead. An empty list means no evidence of
+            # a wait, so the step is treated as mutating: the latch must fire
+            # on the loops we have seen rather than be defeated by an empty
+            # result list.
+            actions = chosen_action_names(a.state.last_model_output)
             mutating = not actions or any(step_mutating(x) for x in actions)
             if latch.observe(await fingerprint(page), mutating):
                 # The fingerprint count is the authority, deliberately. Laya's

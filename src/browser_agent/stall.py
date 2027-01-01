@@ -30,11 +30,17 @@ STALL_LIMIT = 3
 #: evidence of grinding — it is the action for a page that has not finished.
 _WAIT_ACTIONS = {"wait", "scroll"}
 
-#: Actions that only ask questions. They cost a model call like any other step,
-#: so a run that is only asking is still wasting money — but it cannot be
-#: "no change" in the mutation sense, and jev counts them for exactly that
-#: reason: a model that re-reads the page forever is also stuck.
-_READ_ACTIONS = {"extract_content", "read_file", "search", "find_text", "go_back", "switch_tab"}
+#: Actions that only ask questions (browser-use 0.13's registry function
+#: names). They cost a model call like any other step, so a run that is only
+#: asking is still wasting money — but it cannot be "no change" in the
+#: mutation sense, and jev counts them for exactly that reason: a model that
+#: re-reads the page forever is also stuck. ``search`` navigates to a search
+#: engine, yet stays here: repeated searching is re-reading with an extra hop.
+_READ_ACTIONS = {
+    "extract", "find_elements", "find_text", "search", "search_page",
+    "dropdown_options", "read_file", "go_back", "switch",
+    "screenshot", "save_as_pdf", "done",
+}
 
 
 def step_mutating(action: Any) -> bool:
@@ -63,6 +69,31 @@ def step_mutating(action: Any) -> bool:
     if not isinstance(name, str):
         return True
     return name.strip().lower() not in _WAIT_ACTIONS | _READ_ACTIONS
+
+
+def chosen_action_names(output: Any) -> list[str]:
+    """The action names the model chose for the step that just finished.
+
+    browser-use 0.13's ``ActionResult`` records only outcomes (error,
+    extracted_content, is_done) — it carries no action name, so a result list
+    cannot say whether the step was a click or a read. The choice lives on
+    ``last_model_output.action``: one ActionModel per action, each with
+    exactly one populated field whose name IS the action name — the same
+    shape browser-use's own ``ActionModel.set_index`` reads it with.
+
+    Unreadable or empty returns [], which the caller must treat as "no
+    evidence of a wait" (mutating), preserving the latch's fail-safe.
+    """
+    try:
+        acts = getattr(output, "action", None) or []
+        names: list[str] = []
+        for act in acts:
+            data = act.model_dump(exclude_unset=True, exclude_none=True, mode="json")
+            if data:
+                names.append(next(iter(data)))
+        return names
+    except Exception:
+        return []
 
 
 class AgentStalled(RuntimeError):
